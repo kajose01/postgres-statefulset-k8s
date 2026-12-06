@@ -1,0 +1,40 @@
+rotation test 2026-12-06T22:32:59Z
+== 1. before rotation
+  PASS current password works over TCP
+== 2. rotate
+Password rotated. Restart any applications that use postgres-secret.
+  new postgres-0 is Ready (UID changed)
+  PASS Secret value changed
+== 3. after rotation
+  PASS new password works (authenticated query over TCP)
+  rows seen with new password: 12
+  PASS old password rejected (authentication failure)
+== RESULT: PASS
+rotation exit=0
+== data test after rotation
+22:33:11 === run 1796596391 (ns=postgres pod=postgres-0 db=appdb) ===
+22:33:11 STEP 0: preflight
+22:33:11 STEP 1: create table and insert rows
+NOTICE:  relation "inventory" already exists, skipping
+NOTICE:  column "run_id" of relation "inventory" already exists, skipping
+22:33:12 rows for this run before delete: 3 (table total: 15)
+KEY-003,128
+LAP-001,42
+MOU-002,310
+22:33:12 pod UID before: 2c1b492d-b3b5-4101-8f31-29ead44fc0e6
+22:33:12 PVC before: pgdata-postgres-0 -> pvc-1aefc40a-e355-4d54-835e-096c78b9696e
+22:33:12 STEP 2: delete the pod
+22:33:13 pod deleted; waiting for StatefulSet to recreate it
+22:33:19 pod Ready again after 7s
+22:33:19 pod UID after:  664a345e-0581-490b-b3d7-530201e6a980 (confirmed: a NEW pod)
+22:33:19 PVC after: pgdata-postgres-0 (same)
+22:33:19 STEP 3: verify data
+22:33:20 rows for this run after delete: 3 (table total: 15)
+KEY-003,128
+LAP-001,42
+MOU-002,310
+22:33:20 STEP 4: reachable through the stable Service DNS name from a separate pod
+22:33:33 pg_isready OK via postgres-0.postgres.postgres.svc.cluster.local
+22:33:33 removed this run's rows (KEEP_ROWS=1 to keep them)
+22:33:33 RESULT: PASS - new pod UID, same PVC, identical rows, Service reachable
+data-test exit=0
