@@ -16,6 +16,12 @@ XYZ Corporation needs a database on Kubernetes that keeps its data when its pod 
 - **Node-local storage.** `rancher.io/local-path` keeps data on the node's filesystem (on k3s under `/var/lib/rancher/k3s/storage/<pv-name>` on the node). `Retain` keeps the PV when the PVC is deleted, but it does **not** protect against loss of the node or disk. Take regular backups (section 7), or use storage with node-failure protection for production.
 - This is a demonstration of pod-level persistence, not a disaster-recovery design.
 
+**How the pieces relate**
+
+The pod can be deleted and recreated with a new UID; the name, the DNS name and the PVC stay the same. Before and after output (pod UID, PVC, PV, probes, events) is in `evidence/identity-storage-probes.log`: the UID changed, the PVC `pgdata-postgres-0` stayed bound to the same PV.
+
+**Pod-level persistence versus node-level durability.** The setup protects against deleting or crashing the pod. It does not protect against losing the node or its disk, because the data lives on that one node. `Retain` keeps the PV object after the PVC is deleted; it does not copy or protect the files. **Recovery after losing the node:** create a new cluster or node, deploy the manifests, then restore the latest backup with `./scripts/restore.sh <file> --into-live`. Store backups off the node (another host or object storage); a backup on the same disk is lost with it.
+
 ## 3. Repository Layout
 
     k8s/        namespace, storageclass, headless service, statefulset, secret template,
@@ -90,15 +96,21 @@ Storage objects (from `evidence/final-state.txt`): PVC `pgdata-postgres-0` is Bo
 ## 7. Backup and Restore
 
     ./scripts/backup.sh                         # writes backups/appdb-<timestamp>.sql
-    ./scripts/restore.sh backups/<file>.sql     # asks you to type the database name first
+    ./scripts/restore.sh backups/<file>.sql     # restores into scratch DB restore_test, compares with live, then drops it
 
-Backups contain real data: `backups/` is in `.gitignore`.
+`restore.sh` never touches the live database by default. It restores into `restore_test`, prints per-table row counts and an md5 content hash for both databases, and exits non-zero if they differ. `./scripts/restore.sh <file> --into-live` overwrites the live database and requires typing its name.
+
+**Restore test (tested):** `evidence/restore-test.log` shows a fresh backup, a restore into the scratch database, identical row counts and hashes (`inventory rows=12`), and the scratch database removed afterwards. The database has one table, so this proves the procedure, not performance on large data. A restore is verified by a query, not by the exit code.
+
+Backups contain real data: `backups/` is in `.gitignore`. Treat them as sensitive and copy them off the node.
 
 ## 8. Credentials and Secrets
 
 - The password is generated at deploy time and goes straight into a Kubernetes Secret. Only `secret.example.yaml` is committed; `secret.yaml` is in `.gitignore`. Never put real credentials in Git or in evidence files.
 - **Access:** `k8s/rbac.yaml` lets only the `postgres-admin` ServiceAccount `get` `postgres-secret`. Review who else has `get`/`list` on Secrets in the namespace.
-- **Rotation:** `./scripts/rotate-password.sh` changes the password in PostgreSQL, updates the Secret and restarts the StatefulSet. Restart applications that use the Secret afterwards.
+- **Rotation:** `./scripts/rotate-password.sh` changes the password in PostgreSQL, updates the Secret and restarts the StatefulSet. Restart applications that use the Secret afterwards. Environment variables are fixed at pod start, so those pods need a restart; a Secret mounted as a file refreshes after a short delay, but the application must re-read it. Expect about a minute of database downtime.
+- **Rotation test (tested):** `./scripts/rotation-test.sh` connects over TCP to the pod IP (not the trusted local socket) and shows: the current password works, the Secret value changes, the new password runs an authenticated query, and the old password is rejected with an authentication failure. Output: `evidence/rotation-test.log`. The data test was run afterwards and passed (`evidence/data-test.log`). Passwords are never printed.
+- **Who may read Secrets:** review access at namespace and cluster level, e.g. `kubectl auth can-i get secrets -n postgres --as=system:serviceaccount:postgres:default` and the ClusterRoles that grant `secrets` access. Cluster administrators can read every Secret. RBAC checks are in `evidence/rbac-check.txt`.
 - **Encryption at rest:** Secrets are only base64-encoded by default. Enable etcd encryption (or a KMS provider) on the cluster; for production use an external secrets manager.
 - Note: the `postgres` image trusts local socket connections inside the pod, so the password protects network (TCP) connections.
 
@@ -126,7 +138,16 @@ Backups contain real data: `backups/` is in `.gitignore`.
 | Pod crash-looped for hours: crash recovery failed with `could not signal for checkpoint: Permission denied` and the entrypoint `gosu` step hung | Backed up the data, then diagnosed with a probe-free debug pod on the same PVC. The container now runs as uid 70 with AppArmor `Unconfined` for this pod, plus a startup probe. The data survived intact. |
 | Test client got `no response` right after starting | The NetworkPolicy takes a few seconds to recognise a new pod's label, so the test client waits 10 s before connecting (see `evidence/network-test.log`). |
 
+### AppArmor `Unconfined`: scope and trade-off
+
+- **What was observed:** the pod crash-looped with `could not signal for checkpoint: Permission denied` and the entrypoint `gosu` step hung. Running as uid 70 with AppArmor `Unconfined` fixed it on this node (applied spec: `runAsUser: 70`, `runAsGroup: 70`, `appArmorProfile: Unconfined`).
+- **Security impact:** `Unconfined` removes the AppArmor confinement for this container, so it has more access than the runtime default profile would allow. It still runs as a non-root user.
+- **Scope:** this is a workaround for this demonstration node. It is not a production recommendation. The underlying cause on this node was not isolated, and whether the target cluster has the same behaviour is not known.
+- **Not tested:** a stricter profile (`RuntimeDefault`). Try it first on any other cluster, and only keep `Unconfined` if the pod cannot start without it.
+
 ## 11. Cleanup: What Each Command Deletes
+
+> Routine recovery is just `kubectl delete pod postgres-0` (no data lost). Everything below is **destructive cleanup**; do not run it to recover a pod.
 
 | Command | Effect on data |
 |---|---|
@@ -137,7 +158,7 @@ Backups contain real data: `backups/` is in `.gitignore`.
 | `kubectl delete namespace postgres` | Deletes the PVC and all namespaced objects. The PV is retained. |
 | `kubectl delete storageclass pg-local-path` | Does not touch existing PVs or data. |
 
-**Run `./scripts/backup.sh` before deleting a PV that holds important data.**
+**Run `./scripts/backup.sh` before deleting a PV that holds important data.** Deleting the PV object is not a secure erase: with local-path the files stay on the node until you remove the directory (and even then the disk may keep the blocks).
 
 Full removal:
 
@@ -168,7 +189,11 @@ The Secret is base64 encoded, not encrypted, unless the cluster enables encrypti
 | `readinessProbe` | `psql -c 'SELECT 1'`, every 5 s, timeout 3 s | Traffic only reaches a database that can execute SQL, not just one that accepts connections |
 | `livenessProbe` | `pg_isready`, every 10 s | A cheap check, so a busy database is not restarted by mistake |
 
-Resources: requests 100m CPU / 256Mi memory, limits 500m CPU / 512Mi memory.
+Resources: requests 100m CPU / 256Mi memory, limits 500m CPU / 512Mi memory. These are starting values for a small demonstration, not tuned for production; validate them under your own workload.
+
+**Why these checks and timings.** The startup probe allows 60 x 5 s = 300 s so a fresh or recovering volume can finish initialising without the liveness probe restarting it. Readiness runs a real query because a database can accept connections and still fail to execute SQL. Liveness stays a lightweight `pg_isready` so heavy load does not cause a restart. Applied probe configuration and the pod events from a pod replacement are in `evidence/identity-storage-probes.log`.
+
+**Configured versus demonstrated.** Demonstrated: CPU throttling under load, pod replacement, readiness after replacement. Configured only, **not tested**: the OOM kill at the memory limit and the recovery after it.
 
 - At the **CPU limit** the container is throttled: queries get slower, but nothing restarts.
 - At the **memory limit** the kernel kills the container (reason `OOMKilled`). Kubernetes restarts it, PostgreSQL replays its write-ahead log, and the data on the PVC is intact. Raise the memory limit if you see this under a real workload.
@@ -185,7 +210,7 @@ Resources: requests 100m CPU / 256Mi memory, limits 500m CPU / 512Mi memory.
 | Restarts / OOMKilled | none |
 | Data | all 300,000 benchmark rows written |
 
-The CPU limit was reached and the database slowed down as expected, but stayed correct and did not restart. The memory limit was not reached in this run, so its behaviour (OOM kill, restart, recovery from the write-ahead log) is described above but not demonstrated. `pgbench` runs inside the same container through `kubectl exec`, so the figure includes the benchmark client; a real application would run its client in its own pod. To look for the memory limit, run `CLIENTS=40 SCALE=10 ./scripts/load-test.sh` and watch for restarts or an `OOMKilled` reason.
+The CPU limit was reached and the database slowed down as expected, but stayed correct and did not restart. The memory limit was not reached in this run, so its behaviour (OOM kill, restart, recovery from the write-ahead log) is described above but not demonstrated. `pgbench` runs inside the same container through `kubectl exec`, so the figure includes the benchmark client; a real application would run its client in its own pod. This is one 30-second run: a useful first check, not a capacity test, and the throughput must not be read as a production guarantee. Real performance depends on workload, client placement, data size, storage and cluster capacity. "0 restarts" describes this run only. To look for the memory limit, run `CLIENTS=40 SCALE=10 ./scripts/load-test.sh` and watch for restarts or an `OOMKilled` reason.
 
 ### Network test result
 
@@ -198,3 +223,29 @@ The CPU limit was reached and the database slowed down as expected, but stayed c
 | After `postgres-0` is deleted and recreated | The labelled client connects again through the same name |
 
 A newly created client pod fails its first connection attempt and succeeds on the second (`attempts=2` in the log). This appears to be the time the network policy controller needs to start allowing a new pod, so clients should retry briefly after starting. This was observed, not investigated further.
+
+**Telling this apart from other failures.** A first-attempt failure that disappears on retry, from a pod that was just created, is the policy delay. DNS failure looks different: the name does not resolve (the unlabelled client resolves the name and is still blocked, so DNS is not the problem). A database problem looks different again: the connection is accepted but `pg_isready` fails or authentication is refused. A blocked client gets no response at all and stays blocked on every retry.
+
+**Enforcement on this cluster.** The unlabelled client being blocked is the evidence that NetworkPolicy is enforced here; on a cluster whose network plugin ignores NetworkPolicy, the same manifest would allow it. The database Service is headless and internal; there is no NodePort or LoadBalancer.
+
+
+## Evidence index
+
+**Tested** = run on this cluster, output saved. **Described only** = documented, not demonstrated.
+
+| Requirement | Script | Evidence | Status |
+|---|---|---|---|
+| Stable pod identity, same PVC after deletion | `scripts/data-test.sh` | `evidence/data-test.log`, `run1.log`, `run2.log`, `run3.log` | Tested |
+| Pod, PVC, PV before and after replacement, probes, events | (kubectl capture) | `evidence/identity-storage-probes.log`, `final-state.txt` | Tested |
+| Data survives pod deletion (row-by-row, Service DNS) | `scripts/data-test.sh` | `evidence/data-test.log` | Tested |
+| NetworkPolicy allow, block, reconnect | `scripts/network-test.sh` | `evidence/network-test.log` | Tested |
+| RBAC on the Secret | (kubectl auth can-i) | `evidence/rbac-check.txt` | Tested |
+| Backup, restore to scratch DB, content-hash check | `scripts/backup.sh`, `scripts/restore.sh` | `evidence/restore-test.log` | Tested |
+| Password rotation: new works, old rejected, data test after | `scripts/rotation-test.sh` | `evidence/rotation-test.log`, `data-test.log` | Tested |
+| CPU throttling under load | `scripts/load-test.sh` | `evidence/load-test.log` | Tested (one run) |
+| OOM kill at the memory limit | `scripts/load-test.sh` (high-load variant) | none | **Described only** |
+| Strict AppArmor profile instead of Unconfined | none | none | **Described only** |
+| Survival of node or disk loss | none | none | **Described only** (backups required) |
+| Encryption of Secrets at rest | none | none | **Described only** (not enabled here) |
+
+Logs contain no credentials; the test scripts never print the password.
