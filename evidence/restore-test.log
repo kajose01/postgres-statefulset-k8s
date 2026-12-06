@@ -1,0 +1,19 @@
+# restore test 2026-12-06T22:25:39Z
+== 1. backup
+Backup written to backups/appdb-restore-test.sql
+-rw-rw-r-- 1 ubuntu ubuntu 2574 Dec  6 22:25 backups/appdb-restore-test.sql
+== 2. restore into scratch DB (live appdb untouched)
+Restoring backups/appdb-restore-test.sql into scratch database 'restore_test' (live 'appdb' is not touched)
+NOTICE:  database "restore_test" does not exist, skipping
+== restored scratch DB (restore_test)
+inventory rows=12 md5=ec7ba58006d47cca523b54fc42e40831
+== live DB (appdb)
+inventory rows=12 md5=ec7ba58006d47cca523b54fc42e40831
+RESULT: PASS (scratch matches live)
+scratch database dropped
+restore exit=0
+== 3. scratch DB removed
+appdb
+postgres
+template0
+template1
