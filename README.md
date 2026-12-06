@@ -136,7 +136,7 @@ Backups contain real data: `backups/` is in `.gitignore`. Treat them as sensitiv
 | Reruns accumulated rows and broke the count check | Rows are tagged with a unique run id and removed after the run. |
 | `Retain` leaves the PV behind after cleanup | Documented in section 11. |
 | Pod crash-looped for hours: crash recovery failed with `could not signal for checkpoint: Permission denied` and the entrypoint `gosu` step hung | Backed up the data, then diagnosed with a probe-free debug pod on the same PVC. The container now runs as uid 70 with AppArmor `Unconfined` for this pod, plus a startup probe. The data survived intact. |
-| Test client got `no response` right after starting | The NetworkPolicy takes a few seconds to recognise a new pod's label, so the test client waits 10 s before connecting (see `evidence/network-test.log`). |
+| Test client got `no response` right after starting | The NetworkPolicy takes a few seconds to recognise a new pod's label, so the test client retries `pg_isready` every 2 s (up to 30 tries) before running its query; the log prints `attempts=<n>` (see `evidence/network-test.log`). |
 
 ### AppArmor `Unconfined`: scope and trade-off
 
