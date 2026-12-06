@@ -1,0 +1,41 @@
+# captured 2026-12-06T22:23:17Z
+== before
+NAME         READY   STATUS    RESTARTS   AGE   IP            NODE              NOMINATED NODE   READINESS GATES
+postgres-0   1/1     Running   0          49s   10.42.0.106   ip-172-31-27-20   <none>           <none>
+NAME                STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS    VOLUMEATTRIBUTESCLASS   AGE
+pgdata-postgres-0   Bound    pvc-1aefc40a-e355-4d54-835e-096c78b9696e   1Gi        RWO            pg-local-path   <unset>                 52d
+NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM                           STORAGECLASS    VOLUMEATTRIBUTESCLASS   REASON   AGE
+pvc-1aefc40a-e355-4d54-835e-096c78b9696e   1Gi        RWO            Retain           Bound    postgres/pgdata-postgres-0      pg-local-path   <unset>                          52d
+pod UID: 8029bfaf-3ec8-4d9e-b5e2-b49f39a39e65
+pod "postgres-0" deleted from postgres namespace
+pod/postgres-0 condition met
+== after
+NAME         READY   STATUS    RESTARTS   AGE   IP            NODE              NOMINATED NODE   READINESS GATES
+postgres-0   1/1     Running   0          6s    10.42.0.107   ip-172-31-27-20   <none>           <none>
+NAME                STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS    VOLUMEATTRIBUTESCLASS   AGE
+pgdata-postgres-0   Bound    pvc-1aefc40a-e355-4d54-835e-096c78b9696e   1Gi        RWO            pg-local-path   <unset>                 52d
+pvc-1aefc40a-e355-4d54-835e-096c78b9696e   1Gi        RWO            Retain           Bound    postgres/pgdata-postgres-0      pg-local-path   <unset>                          52d
+pod UID: af1ed832-5ad1-445d-aade-e202e1abc0fd
+== StorageClass
+NAME            PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+pg-local-path   rancher.io/local-path   Retain          WaitForFirstConsumer   false                  52d
+== probes (startup / readiness / liveness)
+{"exec":{"command":["pg_isready","-U","postgres","-d","appdb"]},"failureThreshold":60,"periodSeconds":5,"successThreshold":1,"timeoutSeconds":1}
+{"exec":{"command":["sh","-c","psql -U postgres -d appdb -tAc 'SELECT 1' | grep -qx 1"]},"failureThreshold":3,"initialDelaySeconds":5,"periodSeconds":5,"successThreshold":1,"timeoutSeconds":3}
+{"exec":{"command":["pg_isready","-U","postgres","-d","appdb"]},"failureThreshold":3,"initialDelaySeconds":20,"periodSeconds":10,"successThreshold":1,"timeoutSeconds":1}
+== events
+LAST SEEN   TYPE     REASON           OBJECT           MESSAGE
+6s          Normal   Scheduled        pod/postgres-0   Successfully assigned postgres/postgres-0 to ip-172-31-27-20
+57s         Normal   Scheduled        pod/postgres-0   Successfully assigned postgres/postgres-0 to ip-172-31-27-20
+5m37s       Normal   SandboxChanged   pod/postgres-0   Pod sandbox changed, it will be killed and re-created.
+5m35s       Normal   Pulled           pod/postgres-0   Container image "postgres:16-alpine" already present on machine and can be accessed by the pod
+5m34s       Normal   Created          pod/postgres-0   Container created
+5m34s       Normal   Started          pod/postgres-0   Container started
+59s         Normal   Killing          pod/postgres-0   Stopping container postgres
+57s         Normal   Pulled           pod/postgres-0   Container image "postgres:16-alpine" already present on machine and can be accessed by the pod
+57s         Normal   Started          pod/postgres-0   Container started
+57s         Normal   Created          pod/postgres-0   Container created
+8s          Normal   Killing          pod/postgres-0   Stopping container postgres
+6s          Normal   Pulled           pod/postgres-0   Container image "postgres:16-alpine" already present on machine and can be accessed by the pod
+6s          Normal   Created          pod/postgres-0   Container created
+6s          Normal   Started          pod/postgres-0   Container started
